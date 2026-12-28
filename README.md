@@ -217,15 +217,39 @@ Antes da preparação para código aberto, foi conduzida uma **auditoria complet
 
 ### 1. Achados Identificados e Corrigidos na Auditoria
 
-| Severidade | Componente | Achado | Correção Aplicada |
-|---|---|---|---|
-| **Alta** | `tools/bcsdial_tool.py` | **Path Traversal (`CWE-22`)** ao empacotar `layout.json` não confiável (`src_dir / fpath` sem validação de diretório base) e uso de `assert` para validação binária. | Validação estrita com `Path.resolve().is_relative_to(src_root)` em `pack_dir`, verificação de limites de cabeçalho/tabelas em `unpack_bin` e substituição de `assert` por `ValueError`. |
-| **Alta** | `lib/integrations/webhook_sync.dart` + `AndroidManifest.xml` | `android:usesCleartextTraffic="true"` habilitava HTTP sem TLS para qualquer domínio público, permitindo envio acidental de dados de saúde e `Bearer Token` em texto puro na internet. | Adicionada política de transporte na camada de aplicação (`WebhookSyncService.validateEndpointUrl`): **HTTPS é obrigatório para hosts públicos**; HTTP sem TLS é permitido **somente** para `localhost`, loopback (`127.0.0.0/8`), redes privadas RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), Tailscale/CGNAT RFC 6598 (`100.64/10`), `.local`, `.lan`, `.internal` e `.ts.net`. Coberto por testes unitários. |
-| **Média** | `android/app/src/main/AndroidManifest.xml` | `android:allowBackup` omitido (padrão `true` no Android), permitindo que Auto Backup / ADB Backup copiasse `SharedPreferences` contendo histórico de saúde e token do webhook. | Definido explicitamente `android:allowBackup="false"` no `<application>`. |
-| **Média** | Código, testes e `docs/PROTOCOL.md` | Dados pessoais e de infraestrutura privada hardcoded (IP Tailscale privado, MAC real de relógio, nome pessoal, cidade pessoal padrão e data de nascimento em fixture de teste/doc). | Integração refatorada para **Webhook HTTP genérico**, todos os dados pessoais/IPs removidos e anonimizados em código, testes e documentação. |
-| **Média** | `.github/workflows/android-apk.yml` | Permissões padrão do `GITHUB_TOKEN` não restringidas explicitamente e artefatos temporários de keystore/propriedades não removidos após o build. | Adicionado `permissions: contents: read`, `umask 077` ao materializar `key.properties`/keystore e etapa `if: always()` para remover os arquivos de assinatura ao final do job. |
-| **Baixa** | `lib/integrations/webhook_sync.dart` | Logs de erro (`debugPrint`) imprimiam a exceção bruta de rede. | Mensagens de log sanitizadas; tokens Bearer, notificações e payloads de saúde nunca são impressos em logs. |
-| **Baixa** | `.gitignore` | Pastas locais contendo `.bin` proprietários de terceiros (`watchfaces_editable/`) e arquivos de assinatura (`android/key.properties`, `*.jks`) não estavam explicitamente bloqueadas. | Regras adicionadas ao `.gitignore` para impedir commit acidental de binários proprietários ou chaves de assinatura. |
+| Sev. | Componente | Status |
+|---|---|---|
+| **Alta** | `tools/bcsdial_tool.py` — Path Traversal (`CWE-22`) | Corrigido |
+| **Alta** | `webhook_sync.dart` — HTTP em texto puro para hosts públicos | Corrigido |
+| **Média** | `AndroidManifest.xml` — `allowBackup` habilitado por padrão | Corrigido |
+| **Média** | Código, testes e `PROTOCOL.md` — dados pessoais/infra privada | Corrigido |
+| **Média** | `.github/workflows/android-apk.yml` — permissões e limpeza de keystore | Corrigido |
+| **Baixa** | `webhook_sync.dart` — sanitização de logs de erro | Corrigido |
+| **Baixa** | `.gitignore` — proteção contra binários proprietários e chaves | Corrigido |
+
+**Detalhamento das correções aplicadas:**
+
+- **[Alta] Path Traversal (`CWE-22`) em `tools/bcsdial_tool.py`:**
+  - *Achado:* `pack_dir` abria `src_dir / fpath` diretamente a partir de `layout.json` sem validar se o caminho permanecia dentro da pasta base, e `unpack_bin` usava `assert` para checar o cabeçalho binário.
+  - *Correção:* validação estrita com `Path.resolve().is_relative_to(src_root)`, checagem de limites de cabeçalho/tabelas e substituição de `assert` por `ValueError`.
+- **[Alta] Transporte HTTP/TLS no Webhook (`webhook_sync.dart` + `AndroidManifest.xml`):**
+  - *Achado:* `usesCleartextTraffic="true"` permitia HTTP sem TLS para qualquer domínio público, expondo dados de saúde e `Bearer Token` em texto puro caso o usuário informasse uma URL `http://` externa.
+  - *Correção:* adicionada política em `WebhookSyncService.validateEndpointUrl` que **exige `https://` para hosts públicos**, liberando `http://` somente para `localhost`, loopback (`127.0.0.0/8`), LAN privada (RFC 1918), Tailscale/CGNAT (`100.64.0.0/10` / `.ts.net`) e `.local`/`.lan`/`.internal` (coberto por testes unitários).
+- **[Média] Backup automático do Android (`AndroidManifest.xml`):**
+  - *Achado:* `android:allowBackup` omitido (padrão `true`), permitindo cópia do `SharedPreferences` (histórico de saúde e token do webhook) via Auto Backup / ADB Backup.
+  - *Correção:* definido explicitamente `android:allowBackup="false"` em `<application>`.
+- **[Média] Dados pessoais e infraestrutura privada:**
+  - *Achado:* IP Tailscale privado, MAC de dispositivo, nome, cidade padrão e exemplos pessoais presentes no código, testes e `docs/PROTOCOL.md`.
+  - *Correção:* integração generalizada para **Webhook HTTP aberto** e todos os dados pessoais removidos ou anonimizados.
+- **[Média] Hardening do CI (`.github/workflows/android-apk.yml`):**
+  - *Achado:* `GITHUB_TOKEN` sem escopo mínimo explícito e arquivos temporários de assinatura mantidos no runner após o build.
+  - *Correção:* definido `permissions: contents: read`, aplicado `umask 077` ao gerar keystore/`key.properties` e adicionada etapa `if: always()` para removê-los ao fim do job.
+- **[Baixa] Sanitização de logs (`webhook_sync.dart`):**
+  - *Achado:* `debugPrint` imprimia exceções brutas de rede.
+  - *Correção:* logs reduzidos a mensagens neutras; tokens Bearer, notificações e payloads de saúde nunca são registrados em log.
+- **[Baixa] Regras de `.gitignore`:**
+  - *Achado:* pastas locais com mostradores `.bin` proprietários de terceiros (`watchfaces_editable/`) e arquivos de assinatura (`android/key.properties`, `*.jks`, `*.keystore`) não estavam bloqueados.
+  - *Correção:* padrões adicionados ao `.gitignore` para impedir commit acidental.
 
 ### 2. Modelo de Privacidade e Rede
 
@@ -241,19 +265,18 @@ O Open Ultra segue o princípio **local-first**:
 
 | Permissão | Finalidade | Obrigatória? |
 |---|---|---|
-| `BLUETOOTH_SCAN` (`neverForLocation`) / `BLUETOOTH_CONNECT` | Descobrir, parear e comunicar via BLE com o relógio | Sim |
-| `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_CONNECTED_DEVICE` | Manter conexão BLE, clima e notificações estáveis em segundo plano | Opcional (configurável em Ajustes) |
+| `BLUETOOTH_SCAN`<br>`BLUETOOTH_CONNECT` | Descobrir, parear e comunicar via BLE com o relógio (`neverForLocation`) | Sim |
+| `FOREGROUND_SERVICE`<br>`FOREGROUND_SERVICE_CONNECTED_DEVICE` | Manter conexão BLE, clima e notificações estáveis em segundo plano | Opcional |
 | `POST_NOTIFICATIONS` | Exibir a notificação persistente do serviço em segundo plano (Android 13+) | Opcional |
-| `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` | Obter coordenadas para atualizar o clima automaticamente ao viajar | Opcional (pode usar cidade fixa) |
-| `BIND_NOTIFICATION_LISTENER_SERVICE` | Encaminhar alertas de apps do celular para o visor do relógio | Opcional (habilitada manualmente pelo usuário nas Configurações do Android) |
-| `INTERNET` | Consultar clima no Open-Meteo e enviar dados ao Webhook configurado | Apenas para clima/webhook |
+| `ACCESS_FINE_LOCATION`<br>`ACCESS_COARSE_LOCATION` | Obter coordenadas para atualizar o clima automaticamente ao viajar | Opcional |
+| `BIND_NOTIFICATION_LISTENER_SERVICE` | Encaminhar alertas de apps do celular para o visor do relógio | Opcional |
+| `INTERNET` | Consultar clima no Open-Meteo e enviar dados ao Webhook configurado | Apenas clima/webhook |
 
 ### 4. Limitações Conhecidas e Recomendações Futuras
 
 1. **Armazenamento do Bearer Token (`SharedPreferences`):** o token opcional do Webhook é salvo no `SharedPreferences` dentro da sandbox privada do aplicativo (com `allowBackup="false"`). Em dispositivos sem root, o isolamento do Android protege o arquivo; para hardening adicional em aparelhos com root, recomenda-se migrar o campo de token para `flutter_secure_storage` (Android Keystore) em versões futuras.
 2. **Segurança BLE do Firmware (`NJ-FAP-2.0.4`):** o protocolo `BC` nativo do smartwatch Ultra5 trafega comandos BLE sem autenticação criptográfica obrigatória na camada GATT e aceita arquivos `BCSDIAL` sem assinatura digital. Essa é uma limitação do firmware do fabricante — evite deixar o relógio em modo pareável sem supervisão em ambientes hostis.
-3. **Atenção ao publicar um repositório Git existente:** caso este repositório tenha histórico anterior privado contendo commits antigos com IP pessoal ou MAC em `docs/PROTOCOL.md`, **higienize o histórico Git** (ex.: via `git filter-repo` ou criando um commit inicial limpo em um novo repositório público) antes de mudar a visibilidade no GitHub para público.
-4. **Reporte de vulnerabilidades:** caso encontre qualquer problema de segurança, abra um *Security Advisory* privado no GitHub ou entre em contato com o mantenedor antes de divulgar detalhes publicamente.
+3. **Reporte de vulnerabilidades:** caso encontre qualquer problema de segurança, abra um *Security Advisory* privado no GitHub ou entre em contato com o mantenedor antes de divulgar detalhes publicamente.
 
 ---
 
